@@ -11,6 +11,9 @@ const PUBLIC_UPLOADS_DIR = path.join(ROOT_DIR, 'public', 'uploads');
 const PUBLIC_CATALOG_FILE = path.join(ROOT_DIR, 'public', 'data', 'catalog.json');
 const CATALOG_FILE = path.join(DATA_DIR, 'catalog.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const INVOICES_FILE = path.join(DATA_DIR, 'invoices.json');
+const INVOICE_SETTINGS_FILE = path.join(DATA_DIR, 'invoice-settings.json');
+const INVOICE_CATALOG_FILE = path.join(DATA_DIR, 'invoice-catalog.json');
 
 const DEFAULT_GDRIVE_FOLDER_ID = '1W8wTEg03Aqiv-rJHvoFngwYpg1u-Hjlw';
 
@@ -31,6 +34,36 @@ const USER_GAS_BRIDGE_URL = 'https://script.google.com/macros/s/AKfycbxXHr_8hjku
 
 let inMemorySettings = null;
 let inMemoryProducts = null;
+let inMemoryInvoices = null;
+let inMemoryInvoiceSettings = null;
+let inMemoryInvoiceCatalog = null;
+
+const DEFAULT_INVOICE_SETTINGS = {
+  name: 'GORDEN MAGELANG',
+  tagline: 'Spesialis Gorden, Vitrase, Blind, & Aksesoris Rumah Mewah',
+  address: 'Jl. Pramudyawardani Borobudur Magelang',
+  phone: '0857-4310-3666',
+  website: 'www.gordenmagelang.web.id',
+  bankName: 'BRI (Bank Rakyat Indonesia)',
+  bankAcc: '0409-0101-7979-503',
+  bankOwner: 'IIN INDAH SARI',
+  terms: '1. Pemesanan diproses setelah DP minimal 50% diterima.\n2. Pelunasan dilakukan saat pemasangan gorden selesai di lokasi.\n3. Garansi servis pemasangan & rel selama 30 hari.',
+  signName: 'Gorden Magelang (Owner/Admin)',
+  logoBase64: '',
+  signBase64: '',
+  themeColor: 'gold',
+};
+
+const DEFAULT_INVOICE_CATALOG = [
+  { name: 'Gorden Blackout Premium Smokering', unit: 'Set', price: 450000, desc: 'Kain Blackout 100% tahan panas, include jahit smokering' },
+  { name: 'Gorden Dimout Minimalis Salur', unit: 'Set', price: 325000, desc: 'Kain Dimout 85% motif modern elegan' },
+  { name: 'Vitrase Sheer Import Motif Hujan', unit: 'Set', price: 185000, desc: 'Vitrase putih salju motif hujan plisket rapi' },
+  { name: 'Vitrase Polos Voil Grade A', unit: 'Set', price: 150000, desc: 'Bahan voil halus lembut tembus cahaya indah' },
+  { name: 'Rel Rollet Bulat Gold + Bracket', unit: 'Meter', price: 75000, desc: 'Rel bulat kristal aluminium lengkap tutup & braket' },
+  { name: 'Rel Oval / Flexi Aluminium', unit: 'Meter', price: 55000, desc: 'Rel kotak/oval untuk vitrase atau lengkung' },
+  { name: 'Aksesoris Tali Tassel Mewah + Hook', unit: 'Set', price: 45000, desc: 'Sepasang tali rumbai + hook mawar' },
+  { name: 'Jasa Pasang & Steam Uap Gorden', unit: 'Titik', price: 50000, desc: 'Pemasangan presisi dan steam uap rapi bergelombang' },
+];
 
 function ensureDirs() {
   try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch {}
@@ -391,6 +424,210 @@ function getUploadAbsolutePath(imageUrl) {
   return fs.existsSync(p2) ? p2 : null;
 }
 
+function computeInvoiceTotals(inv) {
+  let subtotal = 0;
+  for (const it of Array.isArray(inv.items) ? inv.items : []) {
+    subtotal += (Number(it.qty) || 0) * (Number(it.price) || 0);
+  }
+  const rawDisc = Math.max(0, Number(inv.discount) || 0);
+  const discount =
+    inv.discountType === 'pct'
+      ? Math.round((subtotal * Math.min(rawDisc, 100)) / 100)
+      : rawDisc;
+  const shipping = Math.max(0, Number(inv.shipping) || 0);
+  const grandTotal = Math.max(0, subtotal - discount + shipping);
+  const dp = Math.max(0, Number(inv.dp) || 0);
+  const paid = inv.status === 'LUNAS' && dp === 0 ? grandTotal : dp;
+  const balance = inv.status === 'LUNAS' ? 0 : Math.max(0, grandTotal - dp);
+  return { subtotal, discount, shipping, grandTotal, paid, balance };
+}
+
+function getInvoices() {
+  if (inMemoryInvoices) return inMemoryInvoices;
+  try {
+    ensureDirs();
+    if (fs.existsSync(INVOICES_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(INVOICES_FILE, 'utf8'));
+      inMemoryInvoices = Array.isArray(raw) ? raw : [];
+      return inMemoryInvoices;
+    }
+  } catch {}
+  try {
+    if (fs.existsSync('/tmp/invoices.json')) {
+      const raw = JSON.parse(fs.readFileSync('/tmp/invoices.json', 'utf8'));
+      inMemoryInvoices = Array.isArray(raw) ? raw : [];
+      return inMemoryInvoices;
+    }
+  } catch {}
+  inMemoryInvoices = [];
+  return inMemoryInvoices;
+}
+
+function saveInvoices(list) {
+  const safeList = Array.isArray(list) ? list : [];
+  inMemoryInvoices = safeList;
+  try {
+    ensureDirs();
+    const tmpFile = `${INVOICES_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(safeList, null, 2), 'utf8');
+    fs.renameSync(tmpFile, INVOICES_FILE);
+  } catch {
+    try {
+      fs.writeFileSync('/tmp/invoices.json', JSON.stringify(safeList, null, 2), 'utf8');
+    } catch {}
+  }
+  return safeList;
+}
+
+function upsertInvoice(invoice) {
+  const list = [...getInvoices()];
+  const id = String(invoice.id || invoice.number || `INV-${Date.now()}`).trim();
+  const normalized = {
+    ...invoice,
+    id,
+    number: String(invoice.number || id).trim(),
+    savedAt: invoice.savedAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const idx = list.findIndex((item) => item.id === id);
+  if (idx >= 0) {
+    list[idx] = normalized;
+  } else {
+    list.unshift(normalized);
+  }
+  saveInvoices(list);
+  return { invoice: normalized, invoices: list };
+}
+
+function deleteInvoice(id) {
+  const targetId = String(id || '').trim();
+  const list = getInvoices().filter((item) => item.id !== targetId);
+  saveInvoices(list);
+  return list;
+}
+
+function getInvoiceSettings() {
+  if (inMemoryInvoiceSettings) return inMemoryInvoiceSettings;
+  try {
+    ensureDirs();
+    if (fs.existsSync(INVOICE_SETTINGS_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(INVOICE_SETTINGS_FILE, 'utf8'));
+      inMemoryInvoiceSettings = { ...DEFAULT_INVOICE_SETTINGS, ...raw };
+      return inMemoryInvoiceSettings;
+    }
+  } catch {}
+  try {
+    if (fs.existsSync('/tmp/invoice-settings.json')) {
+      const raw = JSON.parse(fs.readFileSync('/tmp/invoice-settings.json', 'utf8'));
+      inMemoryInvoiceSettings = { ...DEFAULT_INVOICE_SETTINGS, ...raw };
+      return inMemoryInvoiceSettings;
+    }
+  } catch {}
+  return { ...DEFAULT_INVOICE_SETTINGS };
+}
+
+function saveInvoiceSettings(partial) {
+  const next = { ...getInvoiceSettings(), ...(partial || {}) };
+  inMemoryInvoiceSettings = next;
+  try {
+    ensureDirs();
+    fs.writeFileSync(INVOICE_SETTINGS_FILE, JSON.stringify(next, null, 2), 'utf8');
+  } catch {
+    try {
+      fs.writeFileSync('/tmp/invoice-settings.json', JSON.stringify(next, null, 2), 'utf8');
+    } catch {}
+  }
+  return next;
+}
+
+function getInvoiceCatalog() {
+  if (inMemoryInvoiceCatalog) return inMemoryInvoiceCatalog;
+  try {
+    ensureDirs();
+    if (fs.existsSync(INVOICE_CATALOG_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(INVOICE_CATALOG_FILE, 'utf8'));
+      if (Array.isArray(raw)) {
+        inMemoryInvoiceCatalog = raw;
+        return inMemoryInvoiceCatalog;
+      }
+    }
+  } catch {}
+  try {
+    if (fs.existsSync('/tmp/invoice-catalog.json')) {
+      const raw = JSON.parse(fs.readFileSync('/tmp/invoice-catalog.json', 'utf8'));
+      if (Array.isArray(raw)) {
+        inMemoryInvoiceCatalog = raw;
+        return inMemoryInvoiceCatalog;
+      }
+    }
+  } catch {}
+  return [...DEFAULT_INVOICE_CATALOG];
+}
+
+function saveInvoiceCatalog(catalogList) {
+  const safeList = Array.isArray(catalogList) ? catalogList : [...DEFAULT_INVOICE_CATALOG];
+  inMemoryInvoiceCatalog = safeList;
+  try {
+    ensureDirs();
+    fs.writeFileSync(INVOICE_CATALOG_FILE, JSON.stringify(safeList, null, 2), 'utf8');
+  } catch {
+    try {
+      fs.writeFileSync('/tmp/invoice-catalog.json', JSON.stringify(safeList, null, 2), 'utf8');
+    } catch {}
+  }
+  return safeList;
+}
+
+function buildCustomerOrderSummary(invoicesList) {
+  const map = new Map();
+  for (const inv of Array.isArray(invoicesList) ? invoicesList : []) {
+    const rawName = String(inv.customer?.name || '').trim();
+    const rawPhone = String(inv.customer?.phone || '').replace(/[^\d]/g, '');
+    if (!rawName && !rawPhone) continue;
+
+    const key = rawPhone.length >= 7 ? `phone:${rawPhone}` : `name:${rawName.toLowerCase()}`;
+    const totals = computeInvoiceTotals(inv);
+    const isBillable = inv.docType !== 'SURAT_JALAN' && inv.docType !== 'PENAWARAN';
+
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        name: rawName || 'Pelanggan',
+        phone: inv.customer?.phone || '',
+        address: inv.customer?.address || '',
+        room: inv.customer?.room || '',
+        orderCount: 0,
+        totalSpent: 0,
+        totalPaid: 0,
+        totalBalance: 0,
+        lastOrderDate: inv.date || inv.savedAt || '',
+        lastInvoiceNumber: inv.number || inv.id || '',
+      });
+    }
+
+    const entry = map.get(key);
+    entry.orderCount += 1;
+    if (rawName && entry.name === 'Pelanggan') entry.name = rawName;
+    if (inv.customer?.phone && !entry.phone) entry.phone = inv.customer.phone;
+    if (inv.customer?.address && !entry.address) entry.address = inv.customer.address;
+    if (inv.customer?.room && !entry.room) entry.room = inv.customer.room;
+    if (isBillable) {
+      entry.totalSpent += totals.grandTotal;
+      entry.totalPaid += totals.paid;
+      entry.totalBalance += totals.balance;
+    }
+    const curDate = inv.date || inv.savedAt || '';
+    if (curDate && curDate > entry.lastOrderDate) {
+      entry.lastOrderDate = curDate;
+      entry.lastInvoiceNumber = inv.number || inv.id || '';
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) =>
+    String(b.lastOrderDate || '').localeCompare(String(a.lastOrderDate || ''))
+  );
+}
+
 module.exports = {
   DEFAULT_GDRIVE_FOLDER_ID,
   UPLOADS_DIR,
@@ -404,4 +641,13 @@ module.exports = {
   saveUploadedPhoto,
   deleteUploadedPhotoIfCustom,
   getUploadAbsolutePath,
+  getInvoices,
+  saveInvoices,
+  upsertInvoice,
+  deleteInvoice,
+  getInvoiceSettings,
+  saveInvoiceSettings,
+  getInvoiceCatalog,
+  saveInvoiceCatalog,
+  buildCustomerOrderSummary,
 };
