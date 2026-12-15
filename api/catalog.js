@@ -4,17 +4,28 @@ const fs = require('fs');
 const path = require('path');
 const { DEFAULT_FOLDER_ID, fetchFromGasBridge } = require('../src/driveService');
 
+function normalizeCatalogData(raw) {
+  if (Array.isArray(raw)) return { products: raw, settings: {} };
+  if (raw && typeof raw === 'object') {
+    return {
+      products: Array.isArray(raw.products) ? raw.products : [],
+      settings: raw.settings && typeof raw.settings === 'object' ? raw.settings : {},
+    };
+  }
+  return { products: [], settings: {} };
+}
+
 function readBundledCatalog() {
   try {
-    return require('../data/catalog.json');
+    return normalizeCatalogData(require('../public/data/catalog.json'));
   } catch {}
   try {
-    return require('../public/data/catalog.json');
+    return normalizeCatalogData(require('../data/catalog.json'));
   } catch {}
   try {
     const file = path.join(process.cwd(), 'public', 'data', 'catalog.json');
     if (fs.existsSync(file)) {
-      return JSON.parse(fs.readFileSync(file, 'utf8'));
+      return normalizeCatalogData(JSON.parse(fs.readFileSync(file, 'utf8')));
     }
   } catch {
     // fallback empty
