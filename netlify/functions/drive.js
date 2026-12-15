@@ -27,16 +27,18 @@ exports.handler = async (event) => {
       };
     }
 
+    const DEFAULT_BRIDGE_URL = 'https://script.google.com/macros/s/AKfycbxXHr_8hjku8KUjKstMe0NGwQhMRe0fNgq7G-6e05bqRDkFSFtrPHtuGk495NNun65f/exec';
+
     if (event.httpMethod === 'GET' && action === 'sync') {
       const folderId = params.folderId || process.env.GOOGLE_DRIVE_FOLDER_ID || DEFAULT_FOLDER_ID;
-      const gasBridgeUrl = params.bridgeUrl || process.env.GAS_BRIDGE_URL || '';
+      const gasBridgeUrl = params.bridgeUrl || process.env.GAS_BRIDGE_URL || DEFAULT_BRIDGE_URL;
       const googleDriveApiKey = params.driveApiKey || process.env.GOOGLE_DRIVE_API_KEY || '';
       const result = await syncDriveFolder({ folderId, gasBridgeUrl, googleDriveApiKey });
       return { statusCode: 200, headers: jsonHeaders, body: JSON.stringify({ ok: true, folderId, ...result }) };
     }
 
     if (event.httpMethod === 'POST') {
-      const bridgeUrl = body.bridgeUrl || process.env.GAS_BRIDGE_URL || '';
+      const bridgeUrl = body.bridgeUrl || process.env.GAS_BRIDGE_URL || DEFAULT_BRIDGE_URL;
       if (!bridgeUrl) {
         return {
           statusCode: 400,

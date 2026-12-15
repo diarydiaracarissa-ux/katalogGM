@@ -4,17 +4,28 @@ const fs = require('fs');
 const path = require('path');
 const { DEFAULT_FOLDER_ID, fetchFromGasBridge } = require('../../src/driveService');
 
+function normalizeCatalogData(raw) {
+  if (Array.isArray(raw)) return { products: raw, settings: {} };
+  if (raw && typeof raw === 'object') {
+    return {
+      products: Array.isArray(raw.products) ? raw.products : [],
+      settings: raw.settings && typeof raw.settings === 'object' ? raw.settings : {},
+    };
+  }
+  return { products: [], settings: {} };
+}
+
 function readBundledCatalog() {
   try {
-    return require('../../data/catalog.json');
+    return normalizeCatalogData(require('../../public/data/catalog.json'));
   } catch {}
   try {
-    return require('../../public/data/catalog.json');
+    return normalizeCatalogData(require('../../data/catalog.json'));
   } catch {}
   try {
     const file = path.join(process.cwd(), 'public', 'data', 'catalog.json');
     if (fs.existsSync(file)) {
-      return JSON.parse(fs.readFileSync(file, 'utf8'));
+      return normalizeCatalogData(JSON.parse(fs.readFileSync(file, 'utf8')));
     }
   } catch {
     // ignore
@@ -24,9 +35,10 @@ function readBundledCatalog() {
 
 exports.handler = async (event) => {
   const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+  const DEFAULT_BRIDGE_URL = 'https://script.google.com/macros/s/AKfycbxXHr_8hjku8KUjKstMe0NGwQhMRe0fNgq7G-6e05bqRDkFSFtrPHtuGk495NNun65f/exec';
   try {
     const params = event.queryStringParameters || {};
-    const bridgeUrl = params.bridgeUrl || process.env.GAS_BRIDGE_URL || '';
+    const bridgeUrl = params.bridgeUrl || process.env.GAS_BRIDGE_URL || DEFAULT_BRIDGE_URL;
     const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID || DEFAULT_FOLDER_ID;
     const bundled = readBundledCatalog();
 
@@ -36,7 +48,11 @@ exports.handler = async (event) => {
     if (bridgeUrl) {
       try {
         const remote = await fetchFromGasBridge(bridgeUrl, 'catalog');
-        if (Array.isArray(remote.products) && remote.products.length > 0) products = remote.products;
+        if (Array.isArray(remote.products) && remote.products.length > 0) {
+          const remoteCodes = new Set(remote.products.map((p) => p.code || p.id));
+          const unrepeatedBundled = (bundled.products || []).filter((p) => !remoteCodes.has(p.code) && !remoteCodes.has(p.id));
+          products = [...remote.products, ...unrepeatedBundled];
+        }
         if (remote.settings) remoteSettings = remote.settings;
       } catch (err) {
         console.warn('[Netlify Catalog] Bridge fallback:', err.message);
