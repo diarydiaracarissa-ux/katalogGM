@@ -18,11 +18,21 @@ const {
   saveUploadedPhoto,
   deleteUploadedPhotoIfCustom,
   getUploadAbsolutePath,
+  getInvoices,
+  saveInvoices,
+  upsertInvoice,
+  deleteInvoice,
+  getInvoiceSettings,
+  saveInvoiceSettings,
+  getInvoiceCatalog,
+  saveInvoiceCatalog,
+  buildCustomerOrderSummary,
 } = require('./src/storage');
 const { analyzeCurtainWithGemini } = require('./src/geminiVision');
 const {
   DEFAULT_FOLDER_ID,
   syncDriveFolder,
+  fetchFromGasBridge,
   postToGasBridge,
   fetchRemoteImageAsBuffer,
 } = require('./src/driveService');
@@ -149,10 +159,29 @@ async function handleApi(req, res, parsedUrl) {
 
   // Public: GET /api/catalog
   if (method === 'GET' && pathname === '/api/catalog') {
+    const s = getSettings();
+    const bridgeUrl = parsedUrl.searchParams.get('bridgeUrl') || s.gasBridgeUrl || process.env.GAS_BRIDGE_URL || '';
+    let products = getProducts();
+    let remoteSettings = {};
+
+    if (bridgeUrl) {
+      try {
+        const remote = await fetchFromGasBridge(bridgeUrl, 'catalog');
+        if (Array.isArray(remote.products) && remote.products.length > 0) {
+          const remoteCodes = new Set(remote.products.map((p) => p.code || p.id));
+          const unrepeatedLocal = products.filter((p) => !remoteCodes.has(p.code) && !remoteCodes.has(p.id));
+          products = [...remote.products, ...unrepeatedLocal];
+        }
+        if (remote.settings) remoteSettings = remote.settings;
+      } catch (err) {
+        console.warn('[Server Catalog] GAS bridge fetch fallback:', err.message);
+      }
+    }
+
     return sendJson(res, 200, {
       ok: true,
-      products: getProducts(),
-      settings: getPublicSettings(),
+      products,
+      settings: { ...getPublicSettings(), ...remoteSettings },
     });
   }
 
@@ -500,6 +529,75 @@ async function handleApi(req, res, parsedUrl) {
     }
 
     return sendJson(res, 200, { ok: true, deletedId: id });
+  }
+
+  // ========================================================================
+  // Admin Invoice & Order History APIs
+  // ========================================================================
+  if (method === 'GET' && pathname === '/api/admin/invoices') {
+    const invoices = getInvoices();
+    return sendJson(res, 200, {
+      ok: true,
+      invoices,
+      customers: buildCustomerOrderSummary(invoices),
+      invoiceSettings: getInvoiceSettings(),
+      invoiceCatalog: getInvoiceCatalog(),
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/invoices') {
+    const body = await parseJsonBody(req, 15 * 1024 * 1024);
+    if (Array.isArray(body.invoices)) {
+      const saved = saveInvoices(body.invoices);
+      return sendJson(res, 200, {
+        ok: true,
+        invoices: saved,
+        customers: buildCustomerOrderSummary(saved),
+      });
+    }
+    const invoicePayload = body.invoice || body;
+    if (!invoicePayload || typeof invoicePayload !== 'object' || (!invoicePayload.number && !invoicePayload.id)) {
+      return sendError(res, 400, 'Data invoice tidak valid (nomor dokumen wajib diisi).');
+    }
+    const { invoice, invoices } = upsertInvoice(invoicePayload);
+    return sendJson(res, 200, {
+      ok: true,
+      invoice,
+      invoices,
+      customers: buildCustomerOrderSummary(invoices),
+    });
+  }
+
+  if (method === 'DELETE' && (pathname === '/api/admin/invoices' || pathname.startsWith('/api/admin/invoices/'))) {
+    const rawId =
+      parsedUrl.searchParams.get('id') ||
+      (pathname.startsWith('/api/admin/invoices/')
+        ? pathname.slice('/api/admin/invoices/'.length)
+        : '');
+    if (!rawId) {
+      return sendError(res, 400, 'ID invoice wajib diisi.');
+    }
+    const invoices = deleteInvoice(rawId);
+    return sendJson(res, 200, {
+      ok: true,
+      deletedId: rawId,
+      invoices,
+      customers: buildCustomerOrderSummary(invoices),
+    });
+  }
+
+  if (method === 'PUT' && pathname === '/api/admin/invoice-settings') {
+    const body = await parseJsonBody(req, 5 * 1024 * 1024);
+    const saved = saveInvoiceSettings(body);
+    return sendJson(res, 200, { ok: true, invoiceSettings: saved });
+  }
+
+  if (method === 'PUT' && pathname === '/api/admin/invoice-catalog') {
+    const body = await parseJsonBody(req, 5 * 1024 * 1024);
+    const list = Array.isArray(body.catalog) ? body.catalog : Array.isArray(body) ? body : null;
+    if (!list) return sendError(res, 400, 'Format katalog invoice tidak valid.');
+    const saved = saveInvoiceCatalog(list);
+    return sendJson(res, 200, { ok: true, invoiceCatalog: saved });
   }
 
   return sendError(res, 404, 'Endpoint API tidak ditemukan.');
