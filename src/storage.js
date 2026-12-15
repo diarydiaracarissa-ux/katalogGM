@@ -434,12 +434,19 @@ function computeInvoiceTotals(inv) {
     inv.discountType === 'pct'
       ? Math.round((subtotal * Math.min(rawDisc, 100)) / 100)
       : rawDisc;
+  const afterDiscount = Math.max(0, subtotal - discount);
+  const rawTax = Math.max(0, Number(inv.tax) || 0);
+  const tax =
+    inv.taxType === 'rp'
+      ? rawTax
+      : Math.round((afterDiscount * Math.min(rawTax, 100)) / 100);
   const shipping = Math.max(0, Number(inv.shipping) || 0);
-  const grandTotal = Math.max(0, subtotal - discount + shipping);
+  const otherFee = Math.max(0, Number(inv.otherFee) || 0);
+  const grandTotal = Math.max(0, afterDiscount + tax + shipping + otherFee);
   const dp = Math.max(0, Number(inv.dp) || 0);
   const paid = inv.status === 'LUNAS' && dp === 0 ? grandTotal : dp;
   const balance = inv.status === 'LUNAS' ? 0 : Math.max(0, grandTotal - dp);
-  return { subtotal, discount, shipping, grandTotal, paid, balance };
+  return { subtotal, discount, tax, shipping, otherFee, grandTotal, paid, balance };
 }
 
 function getInvoices() {
