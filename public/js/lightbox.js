@@ -132,7 +132,9 @@ export class OriginalPhotoLightbox {
     this.isOpen = false;
     this.el.classList.remove('open');
     this.el.setAttribute('aria-hidden', 'true');
-    document.body.style.overflow = '';
+    if (!document.querySelector('.modal-backdrop.open')) {
+      document.body.style.overflow = '';
+    }
   }
 
   setZoom(nextScale) {

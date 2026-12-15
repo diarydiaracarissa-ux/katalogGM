@@ -313,6 +313,7 @@
       <div class="admin-workspace hidden" id="adminWorkspace">
         <div class="admin-tabs">
           <button type="button" class="admin-tab active" data-tab="upload">+ Upload Foto</button>
+          <button type="button" class="admin-tab" data-tab="invoice">Invoice &amp; Kasir (<span id="adminInvoiceCount">0</span>)</button>
           <button type="button" class="admin-tab" data-tab="gdrive">Google Drive</button>
           <button type="button" class="admin-tab" data-tab="manage">Katalog (<span id="adminProductCount">0</span>)</button>
           <button type="button" class="admin-tab" data-tab="settings">Pengaturan</button>
@@ -476,6 +477,28 @@
                 <button type="submit" class="btn btn-primary" id="btnSaveProduct">Simpan ke Katalog</button>
               </div>
             </form>
+          </div>
+        </div>
+
+        <!-- TAB 1B: INVOICE & KASIR -->
+        <div class="admin-tab-panel admin-tab-panel-invoice" id="tabPanelInvoice">
+          <div class="invoice-embed-toolbar">
+            <div>
+              <strong>Aplikasi Invoice, Kasir &amp; Database Order Pelanggan</strong>
+              <span>Buat Invoice / Penawaran / Kwitansi / SPK Pasang, unduh PDF A4, cetak Thermal, dan simpan otomatis riwayat pelanggan yang pernah order.</span>
+            </div>
+            <div class="invoice-embed-actions">
+              <button type="button" class="btn btn-sm btn-outline" id="btnReloadInvoiceFrame">Muat Ulang</button>
+              <a href="/invoice.html" target="_blank" rel="noopener" class="btn btn-sm btn-primary">Buka Layar Penuh ↗</a>
+            </div>
+          </div>
+          <div class="invoice-frame-wrap">
+            <iframe
+              id="invoiceAppFrame"
+              title="Aplikasi Invoice & Kasir Gorden Magelang"
+              src="about:blank"
+              data-src="/invoice.html?embedded=1"
+            ></iframe>
           </div>
         </div>
 

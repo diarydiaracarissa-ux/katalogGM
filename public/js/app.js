@@ -6,6 +6,23 @@ const DEFAULT_GAS_BRIDGE_URL = 'https://script.google.com/macros/s/AKfycbxXHr_8h
 const STORAGE_SELECTED_KEY = 'gm_selected_fabrics_v1';
 const STORAGE_LOCAL_BRIDGE_KEY = 'gm_gas_bridge_url';
 
+function readStoredSelectionIds() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_SELECTED_KEY) || '[]');
+    return new Set(Array.isArray(raw) ? raw : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function isServerlessHost() {
+  return Boolean(
+    state.settings.isVercel ||
+      window.location.hostname.includes('vercel.app') ||
+      window.location.hostname.includes('netlify.app')
+  );
+}
+
 const state = {
   products: [],
   settings: {
@@ -28,7 +45,7 @@ const state = {
     sort: 'code',
     viewMode: 'natural',
   },
-  selectedIds: new Set(JSON.parse(localStorage.getItem(STORAGE_SELECTED_KEY) || '[]')),
+  selectedIds: readStoredSelectionIds(),
   activeDetailProduct: null,
   adminToken: sessionStorage.getItem('gorden_admin_token') || '',
   adminPinSession: sessionStorage.getItem('gorden_admin_pin') || '',
@@ -612,6 +629,7 @@ function showAdminWorkspace(tab = 'upload') {
   switchAdminTab(tab);
   renderAdminManageList();
   loadAdminSettingsForm();
+  refreshAdminInvoiceCount();
 }
 
 function switchAdminTab(tabName) {
@@ -619,9 +637,40 @@ function switchAdminTab(tabName) {
     btn.classList.toggle('active', btn.dataset.tab === tabName);
   });
   document.getElementById('tabPanelUpload').classList.toggle('active', tabName === 'upload');
+  document.getElementById('tabPanelInvoice')?.classList.toggle('active', tabName === 'invoice');
   document.getElementById('tabPanelGdrive').classList.toggle('active', tabName === 'gdrive');
   document.getElementById('tabPanelManage').classList.toggle('active', tabName === 'manage');
   document.getElementById('tabPanelSettings').classList.toggle('active', tabName === 'settings');
+
+  const adminDialog = document.querySelector('#adminModal .modal-admin');
+  if (adminDialog) {
+    adminDialog.classList.toggle('invoice-wide', tabName === 'invoice');
+  }
+
+  if (tabName === 'invoice') {
+    const frame = document.getElementById('invoiceAppFrame');
+    if (frame && (!frame.src || frame.src === 'about:blank')) {
+      frame.src = frame.dataset.src || '/invoice.html?embedded=1';
+    }
+  }
+}
+
+async function refreshAdminInvoiceCount() {
+  const badge = document.getElementById('adminInvoiceCount');
+  if (!badge) return;
+  try {
+    const data = await apiFetch('/api/admin/invoices');
+    if (Array.isArray(data.invoices)) {
+      badge.textContent = String(data.invoices.length);
+      return;
+    }
+  } catch {}
+  try {
+    const localList = JSON.parse(localStorage.getItem('gorden_magelang_invoices_v2') || '[]');
+    badge.textContent = String(Array.isArray(localList) ? localList.length : 0);
+  } catch {
+    badge.textContent = '0';
+  }
 }
 
 /* ==========================================================================
@@ -884,8 +933,8 @@ async function submitProductForm(e) {
   try {
     const fields = collectFormFields();
 
-    // Mode Vercel + Google Apps Script Bridge
-    if (state.settings.isVercel || window.location.hostname.includes('vercel.app')) {
+    // Mode Vercel / Netlify + Google Apps Script Bridge
+    if (isServerlessHost()) {
       const bridgeUrl = localStorage.getItem(STORAGE_LOCAL_BRIDGE_KEY) || state.settings.gasBridgeUrl || DEFAULT_GAS_BRIDGE_URL;
       let finalImageUrl = state.upload.existingImageUrl || '';
       let finalDriveId = state.upload.driveFileId || '';
@@ -1112,14 +1161,41 @@ async function batchImportAllNewDriveFiles() {
         unit: 'per meter',
       };
 
-      if (!state.settings.isVercel) {
+      if (!isServerlessHost()) {
         await apiFetch('/api/admin/products', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
+      } else {
+        const now = new Date().toISOString();
+        const record = {
+          ...payload,
+          id: `kain-drive-${f.id}`,
+          createdAt: now,
+          updatedAt: now,
+        };
+        state.products = [record, ...state.products];
+        try {
+          localStorage.setItem('gm_cached_products', JSON.stringify(state.products));
+        } catch {}
       }
       imported++;
+    }
+
+    if (isServerlessHost() && imported > 0) {
+      const bridgeUrl = localStorage.getItem(STORAGE_LOCAL_BRIDGE_KEY) || state.settings.gasBridgeUrl || DEFAULT_GAS_BRIDGE_URL;
+      await apiFetch('/api/drive', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save_catalog',
+          bridgeUrl,
+          pin: state.adminPinSession || '1234',
+          products: state.products,
+          settings: state.settings,
+        }),
+      }).catch(() => {});
     }
 
     showToast(`Berhasil membaca & meng-import ${imported} foto kain dari Google Drive!`, 'success');
@@ -1205,9 +1281,9 @@ async function deleteProduct(productId) {
   if (!window.confirm(`Hapus sampel kain "${p.collection} — ${displayFabricTitle(p)}" dari katalog?`)) return;
 
   try {
-    if (state.settings.isVercel) {
-      const bridgeUrl = localStorage.getItem(STORAGE_LOCAL_BRIDGE_KEY) || '';
-      const nextList = state.products.filter((item) => item.id !== productId);
+    const nextList = state.products.filter((item) => item.id !== productId);
+    if (isServerlessHost()) {
+      const bridgeUrl = localStorage.getItem(STORAGE_LOCAL_BRIDGE_KEY) || state.settings.gasBridgeUrl || DEFAULT_GAS_BRIDGE_URL;
       await apiFetch('/api/drive', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1222,6 +1298,12 @@ async function deleteProduct(productId) {
     } else {
       await apiFetch(`/api/admin/products/${productId}`, { method: 'DELETE' });
     }
+    try {
+      const cached = JSON.parse(localStorage.getItem('gm_cached_products') || '[]');
+      if (Array.isArray(cached) && cached.length > 0) {
+        localStorage.setItem('gm_cached_products', JSON.stringify(cached.filter((item) => item.id !== productId)));
+      }
+    } catch {}
     state.selectedIds.delete(productId);
     persistSelection();
     showToast('Sampel kain dihapus.', 'success');
@@ -1232,7 +1314,7 @@ async function deleteProduct(productId) {
 }
 
 async function loadAdminSettingsForm() {
-  const isVercelHost = Boolean(state.settings.isVercel || window.location.hostname.includes('vercel.app'));
+  const isVercelHost = isServerlessHost();
   const savedBridge = localStorage.getItem(STORAGE_LOCAL_BRIDGE_KEY) || state.settings.gasBridgeUrl || DEFAULT_GAS_BRIDGE_URL;
 
   if (isVercelHost) {
@@ -1282,7 +1364,7 @@ async function saveAdminSettings(e) {
     localStorage.removeItem(STORAGE_LOCAL_BRIDGE_KEY);
   }
 
-  const isVercelHost = Boolean(state.settings.isVercel || window.location.hostname.includes('vercel.app'));
+  const isVercelHost = isServerlessHost();
 
   const keyVal = document.getElementById('sGeminiKey').value.trim();
   const driveKeyVal = document.getElementById('sDriveApiKey').value.trim();
@@ -1471,6 +1553,21 @@ function bindEvents() {
 
   document.querySelectorAll('.admin-tab').forEach((btn) => {
     btn.addEventListener('click', () => switchAdminTab(btn.dataset.tab));
+  });
+
+  document.getElementById('btnReloadInvoiceFrame')?.addEventListener('click', () => {
+    const frame = document.getElementById('invoiceAppFrame');
+    if (frame) {
+      frame.src = `/invoice.html?embedded=1&_t=${Date.now()}`;
+    }
+  });
+
+  window.addEventListener('message', (event) => {
+    if (event.origin !== window.location.origin) return;
+    if (event.data && event.data.type === 'gm-invoice-count') {
+      const badge = document.getElementById('adminInvoiceCount');
+      if (badge) badge.textContent = String(event.data.count ?? 0);
+    }
   });
 
   // Dropzone upload
